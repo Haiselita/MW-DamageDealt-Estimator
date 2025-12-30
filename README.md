@@ -12,7 +12,7 @@ and displays team damage totals as an on-screen overlay.
   - OFF
 - Client-side only (no gameplay modification)
 
-## Limitations
+## ⚠️ Limitations ⚠️
 - **Damage values are estimated and may be inaccurate**
 - **Bow damage and skill damage are not counted**
 - **Damage beyond ~70 blocks may not be detected**
