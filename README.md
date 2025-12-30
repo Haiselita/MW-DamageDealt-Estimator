@@ -18,6 +18,10 @@ and displays team damage totals as an on-screen overlay.
 - Damage beyond ~70 blocks may not be detected
 - Lag, knockback, and simultaneous hits can affect accuracy
 
+## Sample
+<img width="896" height="748" alt="sample" src="https://github.com/user-attachments/assets/58968c87-2381-4ec5-b680-9252d5dfae15" />
+
+
 ## Compatibility
 - Minecraft 1.8.9
 - Forge
@@ -35,5 +39,6 @@ Use at your own risk.
 
 Copyright (c) 2025 haiselita
 You may use this mod for personal gameplay only.
-Redistribution and modification are not permitted.# MW-DamageDealt
-# MW-DamageDealt-Estimator
+Redistribution and modification are not permitted.
+
+
