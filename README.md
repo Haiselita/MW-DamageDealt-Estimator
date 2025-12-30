@@ -23,7 +23,7 @@ and displays team damage totals as an on-screen overlay.
 
 
 ## Download
-[Download MW-DamageDealt-Estimator v1.0](https://github.com/Haiselita/MW-DamageDealt-Estimator/releases/latest/download/MW-DamageDealt-Estimator.jar)
+[Download MW-DamageDealt-Estimator v1.0]([https://github.com/Haiselita/MW-DamageDealt-Estimator/releases/latest/download/MW-DamageDealt-Estimator.jar](https://github.com/Haiselita/MW-DamageDealt-Estimator/releases))
 - Minecraft 1.8.9
 - Forge
 
