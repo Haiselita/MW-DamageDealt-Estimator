@@ -1,6 +1,7 @@
 package com.example.examplemod;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.Entity;
@@ -22,6 +23,11 @@ import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 import net.minecraftforge.client.event.ClientChatReceivedEvent;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -43,9 +49,14 @@ public class AttackDamageEstimatorMod {
     private static final double ARROW_HIT_RADIUS = 3.0;
     private static final int ARROW_HIT_WINDOW_TICKS = 4;
 
-    private static final int OVERLAY_X = 4;
-    private static final int OVERLAY_Y = 10;
-    private static final int LINE_HEIGHT = 10;
+    /**
+     * Overlay position, stored as a fraction of the screen rather than a pixel
+     * count, so it stays where the player put it across resolution and GUI
+     * scale changes. The point is the top-left corner of the block.
+     */
+    static final float DEFAULT_OVERLAY_X = 0.01f;
+    static final float DEFAULT_OVERLAY_Y = 0.04f;
+    static final int LINE_HEIGHT = 10;
 
     private static final int RESET_HOLD_TICKS = 20;
 
@@ -72,9 +83,13 @@ public class AttackDamageEstimatorMod {
     private KeyBinding toggleOverlayKey;
     private KeyBinding resetKey;
     private KeyBinding reportKey;
+    private KeyBinding positionKey;
 
     private enum OverlayMode { OFF, ALL, TEAM_ONLY }
     private OverlayMode overlayMode = OverlayMode.TEAM_ONLY;
+
+    float overlayX = DEFAULT_OVERLAY_X;
+    float overlayY = DEFAULT_OVERLAY_Y;
 
     public AttackDamageEstimatorMod() {
         colorNameMap.put("§c", "Red");
@@ -99,9 +114,12 @@ public class AttackDamageEstimatorMod {
         toggleOverlayKey = new KeyBinding("Toggle ADE Overlay Mode", Keyboard.KEY_O, "attackdamageest");
         resetKey = new KeyBinding("Reset ADE Stats", Keyboard.KEY_I, "attackdamageest");
         reportKey = new KeyBinding("Report damage to chat", Keyboard.KEY_K, "attackdamageest");
+        positionKey = new KeyBinding("Move ADE Overlay", Keyboard.KEY_P, "attackdamageest");
         ClientRegistry.registerKeyBinding(toggleOverlayKey);
         ClientRegistry.registerKeyBinding(resetKey);
         ClientRegistry.registerKeyBinding(reportKey);
+        ClientRegistry.registerKeyBinding(positionKey);
+        loadConfig();
     }
 
     @SubscribeEvent
@@ -195,6 +213,11 @@ public class AttackDamageEstimatorMod {
                     sendChat("Overlay TEAM");
                     break;
             }
+        }
+
+        if (positionKey.isPressed()) {
+            mc.displayGuiScreen(new GuiOverlayPosition(this));
+            return;
         }
 
         if (reportKey.isPressed()) {
@@ -657,7 +680,24 @@ public class AttackDamageEstimatorMod {
 
     @SubscribeEvent
     public void onRenderGui(RenderGameOverlayEvent.Text ev) {
-        if (overlayMode == OverlayMode.OFF || stats.isEmpty()) return;
+        if (overlayMode == OverlayMode.OFF) return;
+
+        List<String> lines = buildOverlayLines();
+        if (lines.isEmpty()) return;
+
+        ScaledResolution sr = new ScaledResolution(mc);
+        int[] box = overlayBounds(sr, lines);
+        drawOverlayLines(lines, box[0], box[1], box[2], isRightAligned(sr, box));
+    }
+
+    /**
+     * The overlay as a flat list of lines, in draw order. An empty string is a
+     * blank spacer. Building the text separately from drawing it is what lets
+     * the position screen preview the real thing.
+     */
+    List<String> buildOverlayLines() {
+        List<String> out = new ArrayList<String>();
+        if (stats.isEmpty()) return out;
 
         if (overlayMode == OverlayMode.TEAM_ONLY) {
             Map<String, Double> teamTotals = stats.values().stream()
@@ -675,17 +715,11 @@ public class AttackDamageEstimatorMod {
             List<Map.Entry<String, Double>> sorted = new ArrayList<>(teamTotals.entrySet());
             sorted.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
 
-            int x = OVERLAY_X;
-            int y = OVERLAY_Y;
             for (Map.Entry<String, Double> e : sorted) {
                 String color = teamPrefixMap.getOrDefault(e.getKey(), "§f");
-                mc.fontRendererObj.drawStringWithShadow(
-                        String.format("%s%s §f(%.1f)", color, e.getKey(), e.getValue()),
-                        x, y, 0xFFFFFF
-                );
-                y += LINE_HEIGHT;
+                out.add(String.format("%s%s §f(%.1f)", color, e.getKey(), e.getValue()));
             }
-            return;
+            return out;
         }
 
         Map<String, List<AttackStats>> grouped = stats.values().stream()
@@ -697,30 +731,120 @@ public class AttackDamageEstimatorMod {
                 a.getValue().stream().mapToDouble(s -> s.totalDamage).sum()
         ));
 
-        int x = OVERLAY_X;
-        int y = OVERLAY_Y;
-
+        boolean first = true;
         for (Map.Entry<String, List<AttackStats>> entry : teams) {
+            if (!first) out.add("");
+            first = false;
+
             List<AttackStats> members = entry.getValue();
             members.sort((a, b) -> Float.compare(b.totalDamage, a.totalDamage));
 
             double total = members.stream().mapToDouble(s -> s.totalDamage).sum();
             String prefix = members.get(0).teamPrefix;
 
-            mc.fontRendererObj.drawStringWithShadow(
-                    String.format("%s%s §f(%.1f)", prefix, entry.getKey(), total),
-                    x, y, 0xFFFFFF
-            );
-            y += LINE_HEIGHT;
-
+            out.add(String.format("%s%s §f(%.1f)", prefix, entry.getKey(), total));
             for (AttackStats s : members) {
-                mc.fontRendererObj.drawStringWithShadow(
-                        String.format("  %s §f: %.1f", s.cachedName, s.totalDamage),
-                        x, y, 0xFFFFFF
-                );
-                y += LINE_HEIGHT;
+                out.add(String.format("  %s §f: %.1f", s.cachedName, s.totalDamage));
             }
-            y += 2;
+        }
+        return out;
+    }
+
+    void drawOverlayLines(List<String> lines, int x, int y, int width, boolean rightAligned) {
+        for (String line : lines) {
+            if (!line.isEmpty()) {
+                int lineX = rightAligned
+                        ? x + width - mc.fontRendererObj.getStringWidth(line)
+                        : x;
+                mc.fontRendererObj.drawStringWithShadow(line, lineX, y, 0xFFFFFF);
+            }
+            y += LINE_HEIGHT;
+        }
+    }
+
+    /** {x, y, width, height} of the overlay block, clamped inside the screen. */
+    int[] overlayBounds(ScaledResolution sr, List<String> lines) {
+        int width = 0;
+        for (String line : lines) {
+            width = Math.max(width, mc.fontRendererObj.getStringWidth(line));
+        }
+        int height = lines.size() * LINE_HEIGHT;
+
+        int screenW = sr.getScaledWidth();
+        int screenH = sr.getScaledHeight();
+
+        int x = Math.round(overlayX * screenW);
+        int y = Math.round(overlayY * screenH);
+        x = Math.max(0, Math.min(x, screenW - width));
+        y = Math.max(0, Math.min(y, screenH - height));
+
+        return new int[]{x, y, width, height};
+    }
+
+    /**
+     * Text on the right half is right-aligned, so a block parked against the
+     * right edge keeps a straight edge there instead of a ragged one.
+     */
+    boolean isRightAligned(ScaledResolution sr, int[] box) {
+        return box[0] + box[2] / 2 > sr.getScaledWidth() / 2;
+    }
+
+    void setOverlayPos(float fx, float fy) {
+        overlayX = clamp01(fx);
+        overlayY = clamp01(fy);
+    }
+
+    void resetOverlayPos() {
+        overlayX = DEFAULT_OVERLAY_X;
+        overlayY = DEFAULT_OVERLAY_Y;
+    }
+
+    private static float clamp01(float v) {
+        if (v < 0f) return 0f;
+        if (v > 1f) return 1f;
+        return v;
+    }
+
+    private File configFile() {
+        return new File(mc.mcDataDir, "config/mwdamagedealt.properties");
+    }
+
+    private void loadConfig() {
+        File file = configFile();
+        if (!file.isFile()) return;
+
+        Properties props = new Properties();
+        InputStream in = null;
+        try {
+            in = new FileInputStream(file);
+            props.load(in);
+            overlayX = clamp01(Float.parseFloat(
+                    props.getProperty("overlayX", String.valueOf(DEFAULT_OVERLAY_X))));
+            overlayY = clamp01(Float.parseFloat(
+                    props.getProperty("overlayY", String.valueOf(DEFAULT_OVERLAY_Y))));
+        } catch (Exception e) {
+            resetOverlayPos();
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    void saveConfig() {
+        File file = configFile();
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return;
+
+        Properties props = new Properties();
+        props.setProperty("overlayX", String.valueOf(overlayX));
+        props.setProperty("overlayY", String.valueOf(overlayY));
+
+        OutputStream out = null;
+        try {
+            out = new FileOutputStream(file);
+            props.store(out, "MegaWalls DamageDealt - overlay position, as a fraction of the screen");
+        } catch (Exception ignored) {
+        } finally {
+            if (out != null) try { out.close(); } catch (Exception ignored) { }
         }
     }
 

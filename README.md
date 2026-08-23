@@ -26,6 +26,12 @@ credited. Everything below follows from that.
 `O` cycles: team totals → team totals with every player → off. Tracking keeps
 running while the overlay is off.
 
+`P` opens a screen where you drag the overlay to wherever you want it. Arrow
+keys nudge it a pixel at a time, and text parked on the right half of the
+screen right-aligns itself. The position is saved to
+`config/mwdamagedealt.properties` as a fraction of the screen, so it stays put
+across resolution and GUI scale changes.
+
 ### Chat report
 
 `K` sends the current team totals to party chat. Three second cooldown, and the
@@ -43,6 +49,11 @@ message is trimmed to fit.
 - **Roughly 75 blocks.** The server only sends entity data within its tracking
   range, so damage further away is invisible to any client-side mod. This is a
   server-side limit and cannot be worked around by a mod
+- **Your own team reads high.** Within that 75 block radius, the players
+  standing nearest you are usually your own teammates, so their hits are seen
+  far more consistently than the enemy's. Comparing your team's total against
+  another team's is rough at best — the gap is partly a measure of who you
+  spent the game standing next to
 - **Ability and skill damage is not counted** — only melee and bow
 - Splash potion damage is not attributed
 
