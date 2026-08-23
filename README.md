@@ -63,7 +63,7 @@ message is trimmed to fit.
 
 ## Download
 
-[Download MW-DamageDealt-Estimator](https://github.com/Haiselita/MW-DamageDealt-Estimator/releases)
+[Download MW-DamageDealt-Estimator](https://github.com/Haiseth/MW-DamageDealt-Estimator/releases)
 
 - Minecraft 1.8.9
 - Forge
