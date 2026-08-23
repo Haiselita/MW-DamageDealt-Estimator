@@ -1,9 +1,9 @@
 buildscript {
     repositories {
-        jcenter()
+        mavenCentral()
         maven {
             name = "forge"
-            url = "http://files.minecraftforge.net/maven"
+            url = "https://maven.minecraftforge.net/"
         }
     }
     dependencies {
@@ -12,9 +12,9 @@ buildscript {
 }
 apply plugin: 'net.minecraftforge.gradle.forge'
 
-version = "1.0"
-group = "com.yourname.modid"
-archivesBaseName = "modid"
+version = "1.1"
+group = "com.haiselita.mwdamagedealt"
+archivesBaseName = "MWDamageDealt"
 
 minecraft {
     version = "1.8.9-11.15.1.2318-1.8.9"
@@ -41,3 +41,9 @@ processResources {
 
 sourceCompatibility = 1.8
 targetCompatibility = 1.8
+
+// The source file contains section signs for colour codes; do not leave this
+// to the platform default charset.
+tasks.withType(JavaCompile) {
+    options.encoding = 'UTF-8'
+}

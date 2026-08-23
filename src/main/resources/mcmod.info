@@ -1,14 +1,14 @@
 [
 {
-  "modid": "examplemod",
-  "name": "Example Mod",
-  "description": "Example placeholder mod.",
+  "modid": "mwdamagedealt",
+  "name": "MegaWalls DamageDealt",
+  "description": "Client-side melee/bow damage estimator for Hypixel Mega Walls.",
   "version": "${version}",
   "mcversion": "${mcversion}",
-  "url": "",
+  "url": "https://github.com/Haiselita/MW-DamageDealt-Estimator",
   "updateUrl": "",
-  "authorList": ["ExampleDude"],
-  "credits": "The Forge and FML guys, for making this example",
+  "authorList": ["haiselita"],
+  "credits": "",
   "logoFile": "",
   "screenshots": [],
   "dependencies": []

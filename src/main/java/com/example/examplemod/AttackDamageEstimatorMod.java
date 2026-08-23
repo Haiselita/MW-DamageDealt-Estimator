@@ -6,6 +6,8 @@ import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.projectile.EntityArrow;
+import net.minecraft.item.ItemBow;
 import net.minecraft.scoreboard.ScorePlayerTeam;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.ChatComponentText;
@@ -23,7 +25,7 @@ import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import java.util.*;
 import java.util.stream.Collectors;
 
-@Mod(modid = "MegaWalls DamageDealt", name = "MegaWalls DamageDealt", version = "1.0", clientSideOnly = true)
+@Mod(modid = "mwdamagedealt", name = "MegaWalls DamageDealt", version = "1.1", clientSideOnly = true)
 public class AttackDamageEstimatorMod {
 
     private static final int SWING_WINDOW_TICKS = 6;
@@ -32,7 +34,14 @@ public class AttackDamageEstimatorMod {
     private static final double HIT_REACH_BONUS = 0.35;
     private static final double MAX_ANGLE_DEG = 90.0;
     private static final double BEST_SCORE_THRESHOLD = 17.0;
-    private static final int GRACE_PERIOD_TICKS = 20;
+    private static final int GRACE_PERIOD_TICKS = 600;
+
+    // Bow tracking
+    private static final boolean ENABLE_BOW_TRACKING = true;
+    private static final double ARROW_SPAWN_RADIUS = 2.0;
+    private static final double ARROW_AIM_DOT = 0.90;
+    private static final double ARROW_HIT_RADIUS = 3.0;
+    private static final int ARROW_HIT_WINDOW_TICKS = 4;
 
     private static final int OVERLAY_X = 4;
     private static final int OVERLAY_Y = 10;
@@ -40,19 +49,29 @@ public class AttackDamageEstimatorMod {
 
     private static final int RESET_HOLD_TICKS = 20;
 
+    private static final int PARTY_MSG_MAX = 240;
+    private static final int PARTY_COOLDOWN_TICKS = 60;
+    /** Chat channel the report is sent to. "/pc" = party chat. */
+    private static final String REPORT_CHANNEL = "/pc";
+
     private int resetKeyHoldTicks = 0;
     private boolean resetTriggered = false;
+    private int partyCooldown = 0;
 
     private final Minecraft mc = Minecraft.getMinecraft();
 
     private final Map<UUID, LinkedList<SwingInfo>> swingMap = new HashMap<>();
     private final Map<UUID, Float> prevHealth = new HashMap<>();
+    private final Map<UUID, Float> prevAbsorption = new HashMap<>();
+    private final Map<Integer, ArrowTrack> arrows = new HashMap<>();
+    private final List<ArrowHit> recentArrowHits = new ArrayList<>();
     private final Map<UUID, AttackStats> stats = new HashMap<>();
     private final Map<UUID, Integer> offlineTicker = new HashMap<>();
     private final Map<String, String> colorNameMap = new HashMap<>();
 
     private KeyBinding toggleOverlayKey;
     private KeyBinding resetKey;
+    private KeyBinding reportKey;
 
     private enum OverlayMode { OFF, ALL, TEAM_ONLY }
     private OverlayMode overlayMode = OverlayMode.TEAM_ONLY;
@@ -79,8 +98,10 @@ public class AttackDamageEstimatorMod {
         MinecraftForge.EVENT_BUS.register(this);
         toggleOverlayKey = new KeyBinding("Toggle ADE Overlay Mode", Keyboard.KEY_O, "attackdamageest");
         resetKey = new KeyBinding("Reset ADE Stats", Keyboard.KEY_I, "attackdamageest");
+        reportKey = new KeyBinding("Report damage to chat", Keyboard.KEY_K, "attackdamageest");
         ClientRegistry.registerKeyBinding(toggleOverlayKey);
         ClientRegistry.registerKeyBinding(resetKey);
+        ClientRegistry.registerKeyBinding(reportKey);
     }
 
     @SubscribeEvent
@@ -90,10 +111,7 @@ public class AttackDamageEstimatorMod {
         String msg = event.message.getUnformattedText();
 
         if (msg.contains("All withers are dead! 1 second until deathmatch!")) {
-            stats.clear();
-            swingMap.clear();
-            prevHealth.clear();
-            offlineTicker.clear();
+            resetAll();
             sendChat("§cAuto reset (Deathmatch)");
         }
     }
@@ -105,9 +123,7 @@ public class AttackDamageEstimatorMod {
 
         handleInput();
 
-        if (overlayMode == OverlayMode.OFF) {
-            return;
-        }
+        if (partyCooldown > 0) partyCooldown--;
 
         int tick = (int) (mc.theWorld.getTotalWorldTime() & Integer.MAX_VALUE);
 
@@ -119,19 +135,45 @@ public class AttackDamageEstimatorMod {
             detectAndRecordSwing(p, tick);
         }
 
-        for (Entity e : mc.theWorld.loadedEntityList) {
-            if (!(e instanceof EntityLivingBase)) continue;
-            EntityLivingBase living = (EntityLivingBase) e;
-            UUID id = living.getUniqueID();
-            float curHealth = living.getHealth();
-            float prev = prevHealth.getOrDefault(id, curHealth);
+        if (ENABLE_BOW_TRACKING) updateArrows(tick);
 
-            if (curHealth < prev - 0.001f) {
-                float delta = prev - curHealth;
-                handleHealthDecrease(living, delta, tick);
+        Set<UUID> loadedPlayers = new HashSet<>();
+        for (Entity e : mc.theWorld.loadedEntityList) {
+            // Mega Walls only cares about damage dealt to players.
+            if (!(e instanceof EntityPlayer)) continue;
+            EntityPlayer living = (EntityPlayer) e;
+            UUID id = living.getUniqueID();
+            loadedPlayers.add(id);
+
+            float curHealth = living.getHealth();
+            float curAbs = living.getAbsorptionAmount();
+
+            Float prevH = prevHealth.get(id);
+            Float prevA = prevAbsorption.get(id);
+
+            // First sighting (or first sighting after re-entering tracking range):
+            // seed only, never diff against a value from before the entity was gone.
+            if (prevH != null && prevA != null) {
+                float dHealth = prevH - curHealth;
+                float dAbs = prevA - curAbs;
+                float delta = Math.max(0f, dHealth) + Math.max(0f, dAbs);
+
+                // An absorption-only drop is also what an expiring absorption effect
+                // looks like, so require a hurt animation before counting it.
+                boolean absorptionOnly = dHealth <= 0.001f;
+                if (delta > 0.001f && (!absorptionOnly || living.hurtTime > 0)) {
+                    handleHealthDecrease(living, delta, tick);
+                }
             }
+
             prevHealth.put(id, curHealth);
+            prevAbsorption.put(id, curAbs);
         }
+
+        // Drop snapshots of players that left tracking range; otherwise the HP they
+        // lost while out of range shows up as one huge fake hit when they come back.
+        prevHealth.keySet().retainAll(loadedPlayers);
+        prevAbsorption.keySet().retainAll(loadedPlayers);
 
         cleanupOldSwingInfos(tick);
     }
@@ -155,13 +197,18 @@ public class AttackDamageEstimatorMod {
             }
         }
 
+        if (reportKey.isPressed()) {
+            if (partyCooldown > 0) {
+                sendChat("§7Wait a moment before sending again.");
+            } else if (reportDamage()) {
+                partyCooldown = PARTY_COOLDOWN_TICKS;
+            }
+        }
+
         if (resetKey.isKeyDown()) {
             resetKeyHoldTicks++;
             if (!resetTriggered && resetKeyHoldTicks >= RESET_HOLD_TICKS) {
-                stats.clear();
-                offlineTicker.clear();
-                swingMap.clear();
-                prevHealth.clear();
+                resetAll();
                 sendChat("§eStats reset (hold)");
                 resetTriggered = true;
             }
@@ -169,6 +216,53 @@ public class AttackDamageEstimatorMod {
             resetKeyHoldTicks = 0;
             resetTriggered = false;
         }
+    }
+
+    private void resetAll() {
+        stats.clear();
+        offlineTicker.clear();
+        swingMap.clear();
+        prevHealth.clear();
+        prevAbsorption.clear();
+        arrows.clear();
+        recentArrowHits.clear();
+    }
+
+    /**
+     * Sends the current per-team damage totals to chat.
+     * Returns true if a message was actually sent.
+     */
+    private boolean reportDamage() {
+        if (mc.thePlayer == null) return false;
+
+        Map<String, Double> teamTotals = new HashMap<>();
+        for (AttackStats s : stats.values()) {
+            if (s.totalDamage <= 0f) continue;
+            String team = (s.teamName != null) ? s.teamName : "Unknown";
+            Double cur = teamTotals.get(team);
+            teamTotals.put(team, (cur == null ? 0.0 : cur) + s.totalDamage);
+        }
+
+        if (teamTotals.isEmpty()) {
+            sendChat("§7No damage recorded yet.");
+            return false;
+        }
+
+        List<Map.Entry<String, Double>> sorted = new ArrayList<>(teamTotals.entrySet());
+        sorted.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+
+        StringBuilder msg = new StringBuilder("MW dmg:");
+        boolean first = true;
+        for (Map.Entry<String, Double> e : sorted) {
+            String part = e.getKey() + " " + String.format("%.0f", e.getValue());
+            if (msg.length() + part.length() + 3 > PARTY_MSG_MAX) break;
+            msg.append(first ? " " : " | ").append(part);
+            first = false;
+        }
+        if (first) return false;
+
+        mc.thePlayer.sendChatMessage(REPORT_CHANNEL + " " + msg.toString());
+        return true;
     }
 
     private void sendChat(String msg) {
@@ -292,6 +386,10 @@ public class AttackDamageEstimatorMod {
             }
 
             if (!tabUUIDs.contains(id)) {
+                // Keep anyone who already contributed damage, otherwise team totals
+                // silently shrink when a player dies out, rejoins or is kicked.
+                if (entry.getValue().totalDamage > 0f) continue;
+
                 int ticksGone = offlineTicker.getOrDefault(id, 0) + 1;
                 offlineTicker.put(id, ticksGone);
                 if (ticksGone > GRACE_PERIOD_TICKS) {
@@ -302,6 +400,133 @@ public class AttackDamageEstimatorMod {
                 offlineTicker.remove(id);
             }
         }
+    }
+
+    /**
+     * Follows every arrow currently in tracking range and turns "arrow vanished
+     * while still flying" into a hit event that handleHealthDecrease can consume.
+     */
+    private void updateArrows(int tick) {
+        Set<Integer> alive = new HashSet<>();
+
+        for (Entity e : mc.theWorld.loadedEntityList) {
+            if (!(e instanceof EntityArrow)) continue;
+            EntityArrow arrow = (EntityArrow) e;
+            int id = arrow.getEntityId();
+            alive.add(id);
+
+            ArrowTrack t = arrows.get(id);
+            if (t == null) {
+                t = new ArrowTrack();
+                t.shooter = identifyShooter(arrow);
+                arrows.put(id, t);
+            }
+            t.lastPos = new Vec3(arrow.posX, arrow.posY, arrow.posZ);
+            t.motionX = arrow.motionX;
+            t.motionY = arrow.motionY;
+            t.motionZ = arrow.motionZ;
+            // EntityArrow.inGround is private in 1.8, but a stuck arrow has no motion.
+            t.stuck = (arrow.motionX * arrow.motionX
+                    + arrow.motionY * arrow.motionY
+                    + arrow.motionZ * arrow.motionZ) < 0.001;
+            t.lastSeenTick = tick;
+        }
+
+        Iterator<Map.Entry<Integer, ArrowTrack>> it = arrows.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, ArrowTrack> en = it.next();
+            if (alive.contains(en.getKey())) continue;
+            ArrowTrack t = en.getValue();
+            it.remove();
+
+            // Gone from one tick to the next while still in flight -> it hit something.
+            // An arrow that merely left tracking range also disappears, but then no
+            // health drop follows nearby and the event just expires unused.
+            if (t.stuck || t.lastPos == null) continue;
+            if ((tick - t.lastSeenTick) > 1) continue;
+
+            Vec3 to = t.lastPos.addVector(t.motionX, t.motionY, t.motionZ);
+            recentArrowHits.add(new ArrowHit(t.shooter, t.lastPos, to, tick));
+        }
+
+        Iterator<ArrowHit> hi = recentArrowHits.iterator();
+        while (hi.hasNext()) {
+            if ((tick - hi.next().tick) > ARROW_HIT_WINDOW_TICKS) hi.remove();
+        }
+    }
+
+    /**
+     * Returns the shooter's UUID, or null when it cannot be established.
+     * Null must stay null: guessing here would credit a random nearby player for
+     * an arrow fired from outside tracking range.
+     */
+    private UUID identifyShooter(EntityArrow arrow) {
+        try {
+            // 1.8 fills this in from the spawn packet whenever the shooter entity
+            // is itself loaded on the client.
+            if (arrow.shootingEntity instanceof EntityPlayer) {
+                return arrow.shootingEntity.getUniqueID();
+            }
+        } catch (Exception ignored) {}
+
+        // Fallback: an arrow caught on its very first tick starts at the shooter's
+        // eyes and travels along their look vector.
+        double motionSq = arrow.motionX * arrow.motionX
+                + arrow.motionY * arrow.motionY
+                + arrow.motionZ * arrow.motionZ;
+        if (motionSq < 0.001) return null;
+
+        Vec3 dir = new Vec3(arrow.motionX, arrow.motionY, arrow.motionZ).normalize();
+        Vec3 spawn = new Vec3(arrow.posX, arrow.posY, arrow.posZ);
+
+        UUID best = null;
+        double bestScore = Double.MAX_VALUE;
+
+        for (EntityPlayer p : mc.theWorld.playerEntities) {
+            Vec3 eye = p.getPositionEyes(1.0f);
+            double dist = eye.distanceTo(spawn);
+            if (dist > ARROW_SPAWN_RADIUS) continue;
+
+            Vec3 look = p.getLookVec();
+            if (look == null) continue;
+            if (look.dotProduct(dir) < ARROW_AIM_DOT) continue;
+
+            double score = dist;
+            try {
+                if (p.getHeldItem() != null && p.getHeldItem().getItem() instanceof ItemBow) {
+                    score -= 1.0;
+                }
+            } catch (Exception ignored) {}
+
+            if (score < bestScore) {
+                bestScore = score;
+                best = p.getUniqueID();
+            }
+        }
+        return best;
+    }
+
+    /** Finds and consumes an unused arrow hit that lines up with this target. */
+    private ArrowHit consumeArrowHit(EntityLivingBase target, int tick) {
+        AxisAlignedBB bb = target.getEntityBoundingBox().expand(0.3, 0.3, 0.3);
+        ArrowHit best = null;
+        double bestDist = Double.MAX_VALUE;
+
+        for (ArrowHit h : recentArrowHits) {
+            if (h.used) continue;
+            int dt = tick - h.tick;
+            if (dt < 0 || dt > ARROW_HIT_WINDOW_TICKS) continue;
+
+            double d = Math.min(distancePointToAABB(h.from, bb), distancePointToAABB(h.to, bb));
+            if (d > ARROW_HIT_RADIUS) continue;
+            if (d < bestDist) {
+                bestDist = d;
+                best = h;
+            }
+        }
+
+        if (best != null) best.used = true;
+        return best;
     }
 
     private void detectAndRecordSwing(EntityPlayer p, int tick) {
@@ -325,6 +550,18 @@ public class AttackDamageEstimatorMod {
     }
 
     private void handleHealthDecrease(EntityLivingBase target, float delta, int tick) {
+        if (ENABLE_BOW_TRACKING) {
+            ArrowHit hit = consumeArrowHit(target, tick);
+            if (hit != null) {
+                // Shooter unknown (fired from outside tracking range): drop the damage
+                // rather than let the melee scoring below hand it to a bystander.
+                if (hit.shooter != null && !hit.shooter.equals(target.getUniqueID())) {
+                    addDamageToStats(hit.shooter, delta);
+                }
+                return;
+            }
+        }
+
         List<Candidate> candidates = new ArrayList<>();
 
         String targetTeamPrefix = "N/A";
@@ -537,6 +774,27 @@ public class AttackDamageEstimatorMod {
             yaw = y;
             pitch = p;
             eyePos = pos;
+        }
+    }
+
+    private static class ArrowTrack {
+        UUID shooter;
+        Vec3 lastPos;
+        double motionX, motionY, motionZ;
+        boolean stuck;
+        int lastSeenTick;
+    }
+
+    private static class ArrowHit {
+        final UUID shooter;
+        final Vec3 from, to;
+        final int tick;
+        boolean used = false;
+        ArrowHit(UUID shooter, Vec3 from, Vec3 to, int tick) {
+            this.shooter = shooter;
+            this.from = from;
+            this.to = to;
+            this.tick = tick;
         }
     }
 
